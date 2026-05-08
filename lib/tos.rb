@@ -10,7 +10,7 @@ require_relative "tos/response"
 require_relative "tos/client"
 require_relative "tos/bucket"
 
-# A minimal Ruby SDK for Volcengine TOS (Torch Object Storage).
+# Ruby SDK for Volcengine TOS (Torch Object Storage).
 #
 #   client = TOS::Client.new(
 #     access_key_id: ENV["TOS_ACCESS_KEY_ID"],

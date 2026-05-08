@@ -2,6 +2,7 @@
 /Gemfile.lock
 /pkg/
 /tmp/
+/doc/
 *.gem
 .rspec_status
 .DS_Store

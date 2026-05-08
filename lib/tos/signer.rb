@@ -10,8 +10,6 @@ module TOS
   # TOS4-HMAC-SHA256 scheme (analogous to AWS SigV4, but with the "tos"
   # service name and a slightly different signed-header policy: by default
   # only `content-type` and any `x-tos-*` headers are signed).
-  #
-  # Reference: https://github.com/volcengine/ve-tos-golang-sdk/blob/master/tos/sign_v4.go
   class Signer
     ALGORITHM = "TOS4-HMAC-SHA256"
     SERVICE = "tos"
