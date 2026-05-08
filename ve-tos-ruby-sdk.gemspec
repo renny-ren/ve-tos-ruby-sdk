@@ -6,12 +6,11 @@ Gem::Specification.new do |spec|
   spec.name = "ve-tos-ruby-sdk"
   spec.version = TOS::VERSION
   spec.authors = ["Renny"]
-  spec.summary = "Minimal Ruby SDK for Volcengine TOS (Torch Object Storage)"
+  spec.summary = "Ruby SDK for Volcengine TOS (Torch Object Storage)"
   spec.description = "Ruby SDK for Volcengine TOS object storage. " \
-                     "Implements the operations needed to back ActiveStorage: " \
                      "PutObject, GetObject (range), HeadObject, DeleteObject, " \
                      "DeleteMultipleObjects, ListObjectsV2, and presigned URLs."
-  spec.license = "MIT"
+  spec.license = "Apache-2.0"
   spec.required_ruby_version = ">= 2.7.0"
 
   spec.files = Dir["lib/**/*.rb", "README.md", "LICENSE", "ve-tos-ruby-sdk.gemspec"]
