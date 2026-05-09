@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "rexml/document"
-
 module TOS
   # All operations are bucket-scoped: get a bucket via `client.bucket(name)`
   # then call put_object / get_object / etc. on it.
@@ -66,7 +64,10 @@ module TOS
       keys = Array(keys).reject { |k| k.to_s.empty? }
       return [] if keys.empty?
 
-      body = build_delete_payload(keys, quiet)
+      body = JSON.generate(
+        Quiet: quiet,
+        Objects: keys.map { |k| { Key: k.to_s } },
+      )
       content_md5 = OpenSSL::Digest::MD5.base64digest(body)
 
       client.request(
@@ -74,7 +75,7 @@ module TOS
         host: host,
         path: "/",
         query: { "delete" => "" },
-        headers: { "Content-Type" => "application/xml", "Content-MD5" => content_md5 },
+        headers: { "Content-Type" => "application/json", "Content-MD5" => content_md5 },
         body: body,
       )
     end
@@ -96,32 +97,15 @@ module TOS
     end
 
     def parse_list_response(res)
-      doc = REXML::Document.new(res.body)
-      root = doc.root
-      keys = root.get_elements("Contents/Key").map(&:text)
-      truncated = root.elements["IsTruncated"]&.text == "true"
-      next_token = root.elements["NextContinuationToken"]&.text
+      data = JSON.parse(res.body)
+      keys = (data["Contents"] || []).map { |obj| obj["Key"] }
 
       {
         keys: keys,
-        is_truncated: truncated,
-        next_continuation_token: next_token,
+        is_truncated: data["IsTruncated"] == true,
+        next_continuation_token: data["NextContinuationToken"],
         raw: res,
       }
-    end
-
-    def build_delete_payload(keys, quiet)
-      doc = REXML::Document.new
-      doc.add_element("Delete").tap do |delete|
-        delete.add_element("Quiet").text = quiet ? "true" : "false"
-        keys.each do |key|
-          obj = delete.add_element("Object")
-          obj.add_element("Key").text = key
-        end
-      end
-      out = +""
-      doc.write(out)
-      out
     end
   end
 end

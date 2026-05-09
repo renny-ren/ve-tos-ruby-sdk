@@ -16,8 +16,6 @@ Gem::Specification.new do |spec|
   spec.files = Dir["lib/**/*.rb", "README.md", "LICENSE", "ve-tos-ruby-sdk.gemspec"]
   spec.require_paths = ["lib"]
 
-  spec.add_dependency "rexml", ">= 3.2"
-
   spec.add_development_dependency "rspec", "~> 3.12"
   spec.add_development_dependency "webmock", "~> 3.18"
 end

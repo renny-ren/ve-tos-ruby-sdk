@@ -2,7 +2,6 @@
 
 require "net/http"
 require "uri"
-require "rexml/document"
 
 module TOS
   # Low-level HTTP client. Holds credentials, region, endpoint resolution, and
@@ -53,7 +52,7 @@ module TOS
 
       signed = signer.sign_headers(
         method: method, path: path, query: query,
-        headers: headers, body: body
+        headers: headers.merge("Host" => host), body: body
       )
       signed.each { |k, v| req[k] = v }
       # Signer-only headers that aren't in the user's `headers` hash.
@@ -136,12 +135,9 @@ module TOS
       request_id = res["x-tos-request-id"]
       return [body, nil, request_id] if body.empty?
 
-      doc = REXML::Document.new(body)
-      code = doc.root&.elements&.[]("Code")&.text
-      message = doc.root&.elements&.[]("Message")&.text || body
-      request_id ||= doc.root&.elements&.[]("RequestId")&.text
-      [message, code, request_id]
-    rescue REXML::ParseException
+      data = JSON.parse(body)
+      [data["Message"] || body, data["Code"], request_id || data["RequestId"]]
+    rescue JSON::ParserError
       [body, nil, request_id]
     end
 

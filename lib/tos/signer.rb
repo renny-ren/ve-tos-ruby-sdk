@@ -1,15 +1,11 @@
 # frozen_string_literal: true
 
 require "openssl"
-require "time"
-require "uri"
-require "cgi"
+require "erb"
 
 module TOS
-  # Signs HTTP requests for the TOS object service using the
-  # TOS4-HMAC-SHA256 scheme (analogous to AWS SigV4, but with the "tos"
-  # service name and a slightly different signed-header policy: by default
-  # only `content-type` and any `x-tos-*` headers are signed).
+  # Signs HTTP requests for the TOS object service using TOS4-HMAC-SHA256
+  # (AWS SigV4 with the "tos" service name)
   class Signer
     ALGORITHM = "TOS4-HMAC-SHA256"
     SERVICE = "tos"
@@ -30,153 +26,98 @@ module TOS
     # Sign a request and return a Hash of headers to add (Authorization,
     # X-Tos-Date, X-Tos-Content-Sha256, plus X-Tos-Security-Token when STS
     # credentials are used).
-    #
-    # @param method [String] HTTP method, uppercased (e.g. "PUT")
-    # @param path [String] URI path starting with "/" (e.g. "/bucket/key")
-    # @param query [Hash{String=>String,Array<String>}] query params
-    # @param headers [Hash] existing request headers (case-insensitive keys)
-    # @param body [String, nil] request body — may be nil for GET/HEAD/DELETE
-    # @param now [Time] override for testing
     def sign_headers(method:, path:, query: {}, headers: {}, body: nil, now: Time.now.utc)
       datetime = now.strftime("%Y%m%dT%H%M%SZ")
-      date = datetime[0, 8]
       content_sha = body ? sha256_hex(body) : EMPTY_SHA256
 
-      working_headers = headers.dup
-      working_headers["X-Tos-Date"] = datetime
-      working_headers["X-Tos-Content-Sha256"] = content_sha
-      working_headers["X-Tos-Security-Token"] = @credentials.security_token if @credentials.security_token
+      out = headers.dup
+      out["X-Tos-Date"] = datetime
+      out["X-Tos-Content-Sha256"] = content_sha
+      out["X-Tos-Security-Token"] = @credentials.security_token if @credentials.security_token
 
-      signed_headers = filter_signed_headers(working_headers)
-
-      canonical_request = build_canonical_request(
-        method: method.to_s.upcase,
-        path: path,
-        query: query,
-        signed_headers: signed_headers,
-        content_sha: content_sha
-      )
-
-      credential_scope = "#{date}/#{@region}/#{SERVICE}/#{REQUEST}"
-      string_to_sign = [ALGORITHM, datetime, credential_scope, sha256_hex(canonical_request)].join("\n")
-
-      signing_key = derive_signing_key(date)
-      signature = hmac_hex(signing_key, string_to_sign)
-
-      authorization = build_authorization_header(signed_headers, credential_scope, signature)
-      working_headers["Authorization"] = authorization
-
-      working_headers
+      signed = signed_headers(out)
+      out["Authorization"] = authorization(method, path, query, signed, content_sha, datetime)
+      out
     end
 
     # Build a presigned URL with all signing material in the query string.
-    # Returns a fully-qualified URL.
     def presign(method:, host:, path:, query: {}, expires_in: 3600, now: Time.now.utc)
       datetime = now.strftime("%Y%m%dT%H%M%SZ")
-      date = datetime[0, 8]
-      credential_scope = "#{date}/#{@region}/#{SERVICE}/#{REQUEST}"
-
-      query_with_sig = query.dup
-      query_with_sig["X-Tos-Algorithm"] = ALGORITHM
-      query_with_sig["X-Tos-Credential"] = "#{@credentials.access_key_id}/#{credential_scope}"
-      query_with_sig["X-Tos-Date"] = datetime
-      query_with_sig["X-Tos-Expires"] = expires_in.to_s
-      query_with_sig["X-Tos-SignedHeaders"] = ""
-      query_with_sig["X-Tos-Security-Token"] = @credentials.security_token if @credentials.security_token
-
-      canonical_request = build_canonical_request(
-        method: method.to_s.upcase,
-        path: path,
-        query: query_with_sig,
-        signed_headers: [],
-        content_sha: UNSIGNED_PAYLOAD
+      params = query.merge(
+        "X-Tos-Algorithm" => ALGORITHM,
+        "X-Tos-Credential" => "#{@credentials.access_key_id}/#{credential_scope(datetime[0, 8])}",
+        "X-Tos-Date" => datetime,
+        "X-Tos-Expires" => expires_in.to_s,
+        "X-Tos-SignedHeaders" => "",
       )
+      params["X-Tos-Security-Token"] = @credentials.security_token if @credentials.security_token
 
-      string_to_sign = [ALGORITHM, datetime, credential_scope, sha256_hex(canonical_request)].join("\n")
-      signing_key = derive_signing_key(date)
-      query_with_sig["X-Tos-Signature"] = hmac_hex(signing_key, string_to_sign)
-
-      "https://#{host}#{path}?#{encode_query(query_with_sig)}"
+      params["X-Tos-Signature"] = sign(method, path, params, [], UNSIGNED_PAYLOAD, datetime)
+      "https://#{host}#{path}?#{encode_query(params)}"
     end
 
     private
 
-    # Default policy mirrors the Go SDK: only `content-type` (lower-case) and
-    # any `x-tos-*` header is signed. `host` is intentionally NOT signed.
-    def filter_signed_headers(headers)
-      headers.each_with_object([]) do |(name, value), acc|
-        key = name.to_s.downcase
-        next unless key == "content-type" || key.start_with?("x-tos-")
-
-        acc << [key, normalize_value(value)]
-      end.sort_by(&:first)
+    # Default policy: sign `host`, `content-type`, and any `x-tos-*` header.
+    def signed_headers(headers)
+      headers
+        .map { |k, v| [k.to_s.downcase, normalize_value(v)] }
+        .select { |k, _| k == "host" || k == "content-type" || k.start_with?("x-tos-") }
+        .sort
     end
 
-    def build_canonical_request(method:, path:, query:, signed_headers:, content_sha:)
-      canonical_headers = signed_headers.map { |k, v| "#{k}:#{v}\n" }.join
-      header_list = signed_headers.map(&:first).join(";")
+    def authorization(method, path, query, signed, content_sha, datetime)
+      header_list = signed.map(&:first).join(";")
+      signature = sign(method, path, query, signed, content_sha, datetime)
+      "#{ALGORITHM} Credential=#{@credentials.access_key_id}/#{credential_scope(datetime[0, 8])}," \
+      "SignedHeaders=#{header_list},Signature=#{signature}"
+    end
 
+    def sign(method, path, query, signed, content_sha, datetime)
+      canonical = canonical_request(method, path, query, signed, content_sha)
+      string_to_sign = [ALGORITHM, datetime, credential_scope(datetime[0, 8]), sha256_hex(canonical)].join("\n")
+      hmac_hex(signing_key(datetime[0, 8]), string_to_sign)
+    end
+
+    def canonical_request(method, path, query, signed, content_sha)
       [
-        method,
+        method.to_s.upcase,
         encode_path(path),
         encode_query(query),
-        canonical_headers,
-        header_list,
-        content_sha
+        signed.map { |k, v| "#{k}:#{v}\n" }.join,
+        signed.map(&:first).join(";"),
+        content_sha,
       ].join("\n")
     end
 
-    def build_authorization_header(signed_headers, credential_scope, signature)
-      header_list = signed_headers.map(&:first).join(";")
-      "#{ALGORITHM} Credential=#{@credentials.access_key_id}/#{credential_scope}," \
-        "SignedHeaders=#{header_list},Signature=#{signature}"
+    def credential_scope(date)
+      "#{date}/#{@region}/#{SERVICE}/#{REQUEST}"
     end
 
-    def derive_signing_key(date)
-      k_date = hmac(@credentials.secret_access_key, date)
-      k_region = hmac(k_date, @region)
-      k_service = hmac(k_region, SERVICE)
-      hmac(k_service, REQUEST)
+    def signing_key(date)
+      key = hmac(@credentials.secret_access_key, date)
+      key = hmac(key, @region)
+      key = hmac(key, SERVICE)
+      hmac(key, REQUEST)
     end
 
     def normalize_value(value)
       Array(value).map { |v| v.to_s.split(/\s+/).join(" ") }.join(",")
     end
 
-    # RFC 3986 percent-encoding for the URI path. Slashes are preserved.
     def encode_path(path)
-      path.split("/", -1).map { |segment| uri_escape(segment) }.join("/")
+      path.split("/", -1).map { |seg| ERB::Util.url_encode(seg) }.join("/")
     end
 
-    # Sort by key, then by value, encode and join with `&`.
     def encode_query(query)
-      pairs = []
-      query.each do |key, values|
-        Array(values).each do |value|
-          pairs << [uri_escape(key.to_s), uri_escape(value.to_s)]
-        end
-      end
-      pairs.sort.map { |k, v| "#{k}=#{v}" }.join("&")
+      query.flat_map { |k, vs| Array(vs).map { |v| [ERB::Util.url_encode(k.to_s), ERB::Util.url_encode(v.to_s)] } }
+           .sort
+           .map { |k, v| "#{k}=#{v}" }
+           .join("&")
     end
 
-    def uri_escape(str)
-      # URI.encode_www_form_component encodes space as "+", which is wrong for
-      # SigV4. Use a manual escape that matches Go's url.QueryEscape rules
-      # (which percent-encodes everything except unreserved chars), but preserve
-      # nothing else.
-      str.b.gsub(/([^A-Za-z0-9\-_.~])/) { format("%%%02X", $1.ord) }
-    end
-
-    def sha256_hex(data)
-      OpenSSL::Digest::SHA256.hexdigest(data.to_s)
-    end
-
-    def hmac(key, data)
-      OpenSSL::HMAC.digest("SHA256", key, data)
-    end
-
-    def hmac_hex(key, data)
-      OpenSSL::HMAC.hexdigest("SHA256", key, data)
-    end
+    def sha256_hex(data) = OpenSSL::Digest::SHA256.hexdigest(data.to_s)
+    def hmac(key, data) = OpenSSL::HMAC.digest("SHA256", key, data)
+    def hmac_hex(key, data) = OpenSSL::HMAC.hexdigest("SHA256", key, data)
   end
 end

@@ -35,7 +35,7 @@ RSpec.describe TOS::Signer do
       expect(headers["X-Tos-Content-Sha256"]).to eq(TOS::Signer::EMPTY_SHA256)
     end
 
-    it "signs only content-type and x-tos-* headers (host is unsigned)" do
+    it "signs host, content-type, and x-tos-* headers" do
       headers = signer.sign_headers(
         method: "PUT",
         path: "/b/k",
@@ -50,7 +50,7 @@ RSpec.describe TOS::Signer do
 
       auth = headers["Authorization"]
       signed_headers_part = auth[/SignedHeaders=([^,]+)/, 1]
-      expect(signed_headers_part).to eq("content-type;x-tos-content-sha256;x-tos-date;x-tos-meta-foo")
+      expect(signed_headers_part).to eq("content-type;host;x-tos-content-sha256;x-tos-date;x-tos-meta-foo")
     end
 
     it "is deterministic for the same inputs" do
