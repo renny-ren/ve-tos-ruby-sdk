@@ -106,7 +106,11 @@ module TOS
     end
 
     def encode_path(path)
-      path.split("/", -1).map { |seg| ERB::Util.url_encode(seg) }.join("/")
+      path.split("/", -1).map { |seg| ERB::Util.url_encode(percent_decode(seg)) }.join("/")
+    end
+
+    def percent_decode(seg)
+      seg.b.gsub(/%([0-9A-Fa-f]{2})/) { $1.to_i(16).chr }.force_encoding("UTF-8")
     end
 
     def encode_query(query)

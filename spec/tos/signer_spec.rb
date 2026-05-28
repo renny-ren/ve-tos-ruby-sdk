@@ -97,6 +97,25 @@ RSpec.describe TOS::Signer do
     end
   end
 
+  describe "#encode_path (idempotency)" do
+    # Regression: callers pre-encode the path via Client#escape_key before
+    # passing it to the signer, which then encoded again — so a CJK or
+    # space-bearing filename signed to "%25E8%25A7..." while the URL sent
+    # contained "%E8%A7...", and TOS rejected with "signature does not match".
+    it "produces the same output whether the input is raw or already encoded" do
+      [
+        "/test/asciifile.mp4",
+        "/test/视频 file+name.mp4",
+        "/test/100% real.mp4",
+        "/production/project_42/library/uploads/abc123_测试视频 (1).mp4",
+      ].each do |raw|
+        once = signer.send(:encode_path, raw)
+        twice = signer.send(:encode_path, once)
+        expect(twice).to eq(once), "expected encode_path to be idempotent for #{raw.inspect}"
+      end
+    end
+  end
+
   describe "config validation" do
     it "rejects blank credentials" do
       expect {
